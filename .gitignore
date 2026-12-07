@@ -1,0 +1,8 @@
+.pio/
+.vscode/
+include/secrets.h
+*.csv
+config.json
+build*.log
+__pycache__/
+*.pyc
