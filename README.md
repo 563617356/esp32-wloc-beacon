@@ -2,7 +2,9 @@
 
 针对 **ESP32 经典版（ESP32-WROOM-32 / CH340，BLE 4.2）** 与 **ESP32-S3（BLE 5.0）** 的三模块研究工程，与现有 [WLOC](https://github.com/563617356/wloc)（Apple 网络定位响应改写）联动。
 
-两套硬件共用同一份源码：BLE 广播器在编译期自动识别 `CONFIG_BT_NIMBLE_EXT_ADV`，经典版走"时分轮播"，S3 走"多实例真并发"。
+两套硬件共用同一份源码：BLE 广播器在编译期自动识别 `CONFIG_BT_NIMBLE_EXT_ADV`，宏为真走"多实例真并发"，否则退回"时分轮播"。
+
+> ⚠️ **实测提醒**：Arduino 官方预编译的 NimBLE（`framework-arduinoespressif32-esp32s3-libs` 的 sdkconfig 中 `# CONFIG_BT_NIMBLE_EXT_ADV is not set`）**关闭了扩展广播**，所以 `esp32s3` 环境当前实际也是 `legacy-rotate`。要真并发需切到 `arduino, espidf` 重编（见 3.2 与 `sdkconfig.defaults.s3`）。
 
 > 用途定位：本工程用于**自有设备上的定位原理验证、隐私测试与开发调试**。请只在合法授权的场景下使用，不要干扰他人的网络/设备。
 
@@ -78,11 +80,23 @@ python tools/gen_config.py --scan scan.csv --lat 22.544577 --lon 113.94114 -o co
 | | `esp32dev` | `esp32s3` |
 |---|---|---|
 | BLE 能力 | 4.2，单广播集 | 5.0，扩展广播 |
-| BLE 行为 | `legacy-rotate`：逐个停播→换地址→开播 | `ext-adv(N)`：N 个实例**同时**广播，信标数 > N 时按组轮换 |
-| 串口启动日志 | `[BLE] legacy-rotate ready` | `[BLE] ext-adv(4) ready: 4/4 instances active` |
+| BLE 行为 | `legacy-rotate`：逐个停播→换地址→开播 | 预编译库下同样 `legacy-rotate`；启用 `esp32s3-idf` 后为 `ext-adv(N)`：N 个实例**同时**广播，信标数 > N 时按组轮换 |
+| 串口启动日志 | `[BLE] legacy-rotate ready` | `[BLE] legacy-rotate ready`（IDF 版本则是 `[BLE] ext-adv(4) ready: 4/4 instances active`） |
 | Flash 分区 | `min_spiffs.csv`（app 1.875 MB） | 同上；N16R8 可换 `default_16MB.csv` |
 
-> S3 的实例数上限来自 `CONFIG_BT_NIMBLE_MAX_EXT_ADV_INSTANCES`（默认值由 Arduino-ESP32 核心的 sdkconfig 决定，通常 1–4）。串口日志里的 `ext-adv(N)` 会直接告诉你实际可用实例数。
+> S3 的实例数上限来自 `CONFIG_BT_NIMBLE_MAX_EXT_ADV_INSTANCES`（IDF Kconfig 默认 1–4）。串口日志里的 `ext-adv(N)` 会直接告诉你实际可用实例数。
+
+### 3.2 想要 S3 真并发（BLE5 多实例）
+
+Arduino 预编译库没有开 `BT_NIMBLE_EXT_ADV`（`libbt.a` 里查不到任何 `ble_gap_ext_adv_*` 符号，只加 `-D` 宏会链接失败）。要真并发，把 Arduino 作为 IDF 组件重编：
+
+```bash
+cp sdkconfig.defaults.s3 sdkconfig.defaults       # 内含 CONFIG_BT_NIMBLE_EXT_ADV=y 等
+# 编辑 platformio.ini：注释 [env:esp32s3]，启用 [env:esp32s3-idf]
+python -m platformio run -e esp32s3-idf -t upload --upload-port COM5
+```
+
+首次编译会从源码编 IDF 组件，耗时较长（本机约 1–2 小时），之后增量编译正常。启动日志出现 `[BLE] ext-adv(4) ready: 4/4 instances active` 即为成功。
 
 ## 4. 实测环境探测结果
 

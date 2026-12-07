@@ -102,3 +102,33 @@ _ext->start(instId);
 | 每信标出现间隔 | `slot_ms` × 信标数（≥120ms×N） | 100 ms（固定周期，与信标数无关） |
 | 地址切换开销 | 每次停播/开播 ~10–20 ms | 仅初始化时设置，运行期零开销 |
 | iOS 可见性 | 扫描窗口易错过，信号断续 | 连续稳定，行为接近真实 AP |
+
+---
+
+## 实测结论：Arduino 预编译库下的 S3 限制（重要）
+
+在 `esp32s3` 环境实测（PlatformIO 6.2.0 + espressif32 8.0.0 + Arduino-ESP32 3.3.12 / IDF 5.5.5）后发现：
+
+```
+$ grep -n "NIMBLE_EXT_ADV" ~/.platformio/packages/framework-arduinoespressif32-esp32s3-libs/sdkconfig
+CONFIG_SOC_BLE_50_SUPPORTED=y
+CONFIG_BT_NIMBLE_ENABLED=y
+CONFIG_BT_NIMBLE_50_FEATURE_SUPPORT=y
+# CONFIG_BT_NIMBLE_EXT_ADV is not set      ← 关键
+```
+
+并且在预编译 `libbt.a` 中检索不到任何 `ble_gap_ext_adv_*` 符号（`ble_gap_adv_start` 等 legacy 符号正常存在）。也就是说：
+
+- 芯片（S3）**硬件支持** BLE5 多实例扩展广播；
+- 但 Arduino 官方发布的**预编译 NimBLE 主机栈关闭了 `BT_NIMBLE_EXT_ADV`**；
+- 因此 `esp32s3` 环境编译出的固件日志是 `[BLE] legacy-rotate`，仍走时分轮播。
+- 只加 `-DCONFIG_BT_NIMBLE_EXT_ADV=1` 是**无效的**：`nimconfig.h` 会先 `#undef` 再从 `MYNEWT_VAL_BLE_EXT_ADV` 取值，且 libbt.a 里没有对应实现，改宏只会在链接阶段失败。
+
+### 要真正开启，只有两条路
+
+| 方案 | 做法 | 代价 |
+|------|------|------|
+| **A. Arduino 作为 IDF 组件** | `framework = arduino, espidf` + 项目根目录 `sdkconfig.defaults` 写入 `CONFIG_BT_NIMBLE_EXT_ADV=y`、`CONFIG_BT_NIMBLE_MAX_EXT_ADV_INSTANCES=4`、`CONFIG_AUTOSTART_ARDUINO=y`、`CONFIG_FREERTOS_HZ=1000` | 首次全量编译 IDF 组件，耗时显著（本机约 1–2 小时）；代码层无需改动，`BLE_EXT_ADV` 分支自动生效 |
+| **B. 纯 ESP-IDF** | `framework = espidf`，`idf.py menuconfig` → Component config ▸ Bluetooth ▸ NimBLE ▸ Enable extended advertising | 要重写 WiFi/HTTP/Serial 为 IDF API，工程量最大 |
+
+`platformio.ini` 中已预留被注释的 `[env:esp32s3-idf]` 与 `sdkconfig.defaults.s3`，需要真并发时按注释启用即可。

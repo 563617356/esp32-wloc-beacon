@@ -1,0 +1,29 @@
+# ESP32-S3 + Arduino-as-IDF-component 的 sdkconfig 片段
+# 用途：开启 BLE5 扩展广播多实例（Arduino 预编译库默认关闭）
+#
+# 启用步骤：
+#   1) cp sdkconfig.defaults.s3 sdkconfig.defaults
+#   2) platformio.ini 里启用 [env:esp32s3-idf]（framework = arduino, espidf）
+#   3) python -m platformio run -e esp32s3-idf
+# 串口日志应出现：[BLE] ext-adv(4) ready: 4/4 instances active
+
+# ---- Arduino 作为 IDF 组件的必需项 ----
+CONFIG_AUTOSTART_ARDUINO=y
+CONFIG_FREERTOS_HZ=1000
+
+# ---- BLE：NimBLE + 扩展广播 ----
+CONFIG_BT_ENABLED=y
+CONFIG_BT_NIMBLE_ENABLED=y
+CONFIG_BT_NIMBLE_50_FEATURE_SUPPORT=y
+CONFIG_BT_NIMBLE_EXT_ADV=y
+CONFIG_BT_NIMBLE_MAX_EXT_ADV_INSTANCES=4
+CONFIG_BT_NIMBLE_MAX_EXT_ADV_DATA_LEN=1650
+CONFIG_BT_NIMBLE_ROLE_BROADCASTER=y
+CONFIG_BT_NIMBLE_ROLE_OBSERVER=y
+CONFIG_BT_NIMBLE_ROLE_CENTRAL=y
+CONFIG_BT_NIMBLE_ROLE_PERIPHERAL=y
+
+# ---- WiFi：原始 802.11 帧注入所需 ----
+CONFIG_ESP_WIFI_ENABLED=y
+CONFIG_ESP_WIFI_SOFTAP_SUPPORT=y
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=16
