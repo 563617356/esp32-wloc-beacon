@@ -52,3 +52,53 @@
 2. `setScanResponse()` 分离广播包与扫描响应，主广播放关键字段，减少负载。
 3. 与 WiFi 同时高强度发射时注意共存：若 BLE 广播变稀，检查 `CONFIG_ESP_COEX_SW_COEXIST_ENABLE`。
 4. 若需真并发：迁移到 ESP32-C3/S3 + `BLEMultiAdvertising` 示例（每实例独立地址 + ≤31B legacy 或 BLE5 扩展广播）。
+
+---
+
+## ESP32-S3 真并发实现（本工程已内置）
+
+经典 ESP32 只有 1 个 legacy 广播集；S3 的 BLE 5.0 控制器支持**多实例扩展广播**，可同时维持多个独立地址 + 独立载荷，不再需要"停播再开播"。
+
+### 编译期分支
+
+`include/ble_beacon.h` 用一条宏判定两条路径，源码完全共用：
+
+```cpp
+#if defined(CONFIG_BT_NIMBLE_EXT_ADV) && CONFIG_BT_NIMBLE_EXT_ADV
+#  define BLE_EXT_ADV 1                       // S3 / C3 / C6
+#else
+#  define BLE_EXT_ADV 0                       // 经典 ESP32
+#endif
+```
+
+### S3 路径关键点
+
+接口从 `NimBLEAdvertising` 换成 `NimBLEExtAdvertising`——注意 `NimBLEDevice::getAdvertising()` 在 `CONFIG_BT_NIMBLE_EXT_ADV=1` 时**返回的就是 `NimBLEExtAdvertising*`**，所以两步都要写条件编译，不能用同一个指针类型。
+
+```cpp
+NimBLEExtAdvertisement adv;
+adv.setLegacyAdvertising(true);   // 关键：iBeacon 必须走 legacy ADV，否则 iOS 的 iBeacon 扫描器看不到
+adv.setConnectable(false);
+adv.setScannable(false);
+adv.setMinInterval(160);          // 100 ms
+adv.setMaxInterval(160);
+adv.setAddress(NimBLEAddress(addr, BLE_ADDR_RANDOM));   // 每实例独立随机静态地址
+adv.setManufacturerData(mfg, 25);                       // 25B iBeacon 载荷
+
+_ext->setInstanceData(instId, adv);   // instId: 0 .. N-1
+_ext->start(instId);
+```
+
+- `instId` 上限由 `CONFIG_BT_NIMBLE_MAX_EXT_ADV_INSTANCES`（IDF Kconfig 默认 1–4）决定，sdkconfig 未定义时 nimconfig 兜底为 1。串口日志 `[BLE] ext-adv(N)` 会打印实测值。
+- 单实例 legacy PDU 仍是 31 字节上限，iBeacon 28 字节（3B flags + 25B mfg）刚好塞满，无需 scan response。
+- 信标数 > 实例数时，固件按「组」轮换：每 `slot_ms` 切换一组，保证每个信标获得等量空口时间（见 `ble_beacon.cpp` 的 `rotateOnce()`）。
+- 地址字节序与经典版保持一致：`addr[5] |= 0xC0` 置静态随机地址标志位，NimBLE 内部按小端存储，扫描器显示为正常 MAC。
+
+### 对比
+
+| 指标 | 经典 ESP32 | ESP32-S3 |
+|------|-----------|----------|
+| 同刻广播信标数 | 1 | 1–4（实例数） |
+| 每信标出现间隔 | `slot_ms` × 信标数（≥120ms×N） | 100 ms（固定周期，与信标数无关） |
+| 地址切换开销 | 每次停播/开播 ~10–20 ms | 仅初始化时设置，运行期零开销 |
+| iOS 可见性 | 扫描窗口易错过，信号断续 | 连续稳定，行为接近真实 AP |
