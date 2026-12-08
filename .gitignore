@@ -6,3 +6,5 @@ config.json
 build*.log
 __pycache__/
 *.pyc
+compile_commands.json
+*.o
