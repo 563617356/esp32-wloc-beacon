@@ -59,7 +59,9 @@ esp32-wloc-beacon/
     ├── 01-cloud-config.md
     ├── 02-wifi-beacon-matrix.md
     ├── 03-ble-beacon-broadcast.md
-    └── 04-wloc-integration.md  # 联动机制 + 闭环 runbook（含实测修正）
+    ├── 04-wloc-integration.md  # 联动机制 + 闭环 runbook（含实测修正）
+    ├── 05-run-tiananmen.md     # 天安门坐标端到端跑通记录（含串口实证）
+    └── qr-apply-tiananmen.png  # 手机一键生效链接二维码
 ```
 
 ## 3. 快速开始

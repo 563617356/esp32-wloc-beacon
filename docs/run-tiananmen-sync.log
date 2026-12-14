@@ -1,0 +1,52 @@
+ESP-ROM:esp32s3-20210327
+Build:Mar 27 2021
+rst:0x1 (POWERON),boot:0x8 (SPI_FAST_FLASH_BOOT)
+SPIWP:0xee
+mode:DIO, clock div:1
+load:0x3fce2820,len:0x10cc
+load:0x403c8700,len:0xc2c
+load:0x403cb700,len:0x30b0
+entry 0x403c88b8
+E (241) quad_psram: PSRAM chip is not connected, or wrong PSRAM line mode
+
+=== ESP32-WLOC Beacon Research Platform ===
+[CFG] cache loaded: v1797228591, wifi=4 ble=4
+[CFG] WiFi connecting....
+[CFG] connected: 192.168.2.110
+[CFG] NTP sync............
+[CFG] fetched v1797228591: wifi=4 ble=4 target=(39.90872,116.39750)
+[CFG] heartbeat ok: frames=0 err=0 mode=legacy-rotate heap=283060
+[WIFI] AP ready for beacon injection (ch=1, power=12 dBm)
+[BLE] legacy-rotate ready, beacons=4（时分轮播，需逐个切换）
+[MAIN] emitting: wifi=ON ble=ON
+[STAT] wifi frames=200 rounds=150 err=0 | ble legacy-rotate rot=17 inst=1 | heap=154168
+[STAT] wifi frames=400 rounds=300 err=0 | ble legacy-rotate rot=33 inst=1 | heap=154168
+[STAT] wifi frames=600 rounds=450 err=0 | ble legacy-rotate rot=49 inst=1 | heap=154168
+[STAT] wifi frames=800 rounds=600 err=0 | ble legacy-rotate rot=65 inst=1 | heap=154168
+[STAT] wifi frames=1000 rounds=750 err=0 | ble legacy-rotate rot=82 inst=1 | heap=154168
+[STAT] wifi frames=1200 rounds=900 err=0 | ble legacy-rotate rot=98 inst=1 | heap=154168
+[STAT] wifi frames=1400 rounds=1050 err=0 | ble legacy-rotate rot=114 inst=1 | heap=154168
+[STAT] wifi frames=1600 rounds=1200 err=0 | ble legacy-rotate rot=130 inst=1 | heap=154168
+[STAT] wifi frames=1800 rounds=1350 err=0 | ble legacy-rotate rot=146 inst=1 | heap=154168
+[STAT] wifi frames=2000 rounds=1500 err=0 | ble legacy-rotate rot=163 inst=1 | heap=154168
+[STAT] wifi frames=2200 rounds=1650 err=0 | ble legacy-rotate rot=179 inst=1 | heap=154168
+[STAT] wifi frames=2400 rounds=1800 err=0 | ble legacy-rotate rot=195 inst=1 | heap=154168
+[STAT] wifi frames=2600 rounds=1950 err=0 | ble legacy-rotate rot=211 inst=1 | heap=154168
+[STAT] wifi frames=2800 rounds=2100 err=0 | ble legacy-rotate rot=227 inst=1 | heap=154124
+[STAT] wifi frames=3000 rounds=2250 err=0 | ble legacy-rotate rot=244 inst=1 | heap=154168
+[STAT] wifi frames=3200 rounds=2400 err=0 | ble legacy-rotate rot=260 inst=1 | heap=154168
+[STAT] wifi frames=3400 rounds=2550 err=0 | ble legacy-rotate rot=276 inst=1 | heap=154168
+[MAIN] sync cycle ...
+[CFG] WiFi connecting....
+[CFG] connected: 192.168.2.110
+[CFG] NTP sync
+[CFG] fetched v1797228591: wifi=4 ble=4 target=(39.90872,116.39750)
+[CFG] heartbeat ok: frames=3600 err=0 mode=legacy-rotate heap=154168
+E (108484) wifi:timeout when WiFi un-init, type=13
+[WIFI] AP ready for beacon injection (ch=1, power=12 dBm)
+[BLE] legacy-rotate ready, beacons=4（时分轮播，需逐个切换）
+[MAIN] emitting: wifi=ON ble=ON
+[STAT] wifi frames=3600 rounds=2700 err=0 | ble legacy-rotate rot=300 inst=1 | heap=153968
+[STAT] wifi frames=3720 rounds=2790 err=0 | ble legacy-rotate rot=310 inst=1 | heap=153244
+[STAT] wifi frames=3920 rounds=2940 err=0 | ble legacy-rotate rot=326 inst=1 | heap=153820
+[STAT] wifi frames=4120 rounds=3090 err=0 | ble legacy-rotate rot=342 inst=1 | heap=153828

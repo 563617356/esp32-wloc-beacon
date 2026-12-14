@@ -50,7 +50,27 @@ static void bleRotateTask(void*) {
   }
 }
 
+// 把"这一版配置要发的射频组"逐条打到串口，便于与面板 /api/config 逐字节对账。
+static void dumpPlan() {
+  Serial.printf("[PLAN] v%lu target=(%.5f,%.5f) wifi=%u ble=%u\n",
+                (unsigned long)g_config.version, g_config.target_lat, g_config.target_lon,
+                g_config.wifi_count, g_config.ble_count);
+  for (uint8_t i = 0; i < g_config.wifi_count; i++) {
+    const WifiAp &a = g_config.wifi[i];
+    Serial.printf("[PLAN]   ap%-2u %02X:%02X:%02X:%02X:%02X:%02X ch%-2u %4d dBm %-4s %s\n",
+                  i + 1, a.bssid[0], a.bssid[1], a.bssid[2], a.bssid[3], a.bssid[4], a.bssid[5],
+                  a.channel, a.rssi, a.wpa2 ? "wpa2" : "open", a.ssid);
+  }
+  for (uint8_t i = 0; i < g_config.ble_count; i++) {
+    const BleBeacon &b = g_config.ble[i];
+    Serial.printf("[PLAN]   ble%-2u %02X:%02X:%02X:%02X:%02X:%02X major=%u minor=%u %s\n",
+                  i + 1, b.mac[0], b.mac[1], b.mac[2], b.mac[3], b.mac[4], b.mac[5],
+                  b.major, b.minor, b.uuid);
+  }
+}
+
 void startEmit() {
+  dumpPlan();
   if (g_config.schedule.wifi_on && g_config.wifi_count > 0) g_wifi.begin(g_config);
   if (g_config.schedule.ble_on && g_config.ble_count > 0)  g_ble.begin(g_config);
   emitStarted = true;
