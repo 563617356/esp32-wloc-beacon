@@ -16,6 +16,30 @@ static unsigned long lastFetch = 0;
 static unsigned long lastRound = 0;
 static unsigned long lastStat  = 0;
 static bool emitStarted = false;
+static bool netConfigured = false;
+
+// 同步周期：拉配置 + 上报心跳（默认 2 分钟；老 secrets.h 只有 FETCH_INTERVAL_MS 时沿用）
+#ifndef SYNC_INTERVAL_MS
+#  ifdef FETCH_INTERVAL_MS
+#    define SYNC_INTERVAL_MS FETCH_INTERVAL_MS
+#  else
+#    define SYNC_INTERVAL_MS (2 * 60 * 1000)
+#  endif
+#endif
+
+// 汇总发射状态，上报给控制面（控制面靠它确认设备"真的在发"，而不只是配置下发了）
+static DeviceStats makeStats() {
+  DeviceStats s;
+  s.wifi_frames = g_wifi.txFrames;
+  s.rounds      = g_wifi.txRounds;
+  s.err         = g_wifi.txErrors;
+  s.heap        = ESP.getFreeHeap();
+  s.version     = g_config.version;
+  s.target_lat  = g_config.target_lat;
+  s.target_lon  = g_config.target_lon;
+  snprintf(s.mode, sizeof(s.mode), "%s", g_ble.modeName());
+  return s;
+}
 
 // BLE 轮播独立任务：WiFi 信标发射是阻塞式（整秒铺开），若放在主循环里驱动，
 // BLE 只能跟着每秒轮换一次，iBeacon 可见率极低。这里用独立任务按 slot_ms 精确轮换。
@@ -39,6 +63,24 @@ void stopEmit() {
   g_ble.stop();
   g_wifi.stop();
   emitStarted = false;
+}
+
+// 一次同步周期：拉配置（内含心跳上报）→ 无条件重建发射器。
+// 关键：fetch() 末尾会 WiFi.mode(WIFI_OFF)，AP 随之消失；原实现在"网络失败"分支
+// 不重建发射器，导致一次拉取失败就让信标永久停发。这里无论成败都重建。
+static void syncCycle() {
+  if (!netConfigured) return;              // 未填凭据：不联网，也不动射频
+  DeviceStats st = makeStats();
+  bool updated = g_cloud.fetch(&st);
+
+  if (!g_config.valid() && !g_cloud.loadDemo()) {
+    Serial.println("[MAIN] 同步后仍无可用配置");
+    return;
+  }
+  stopEmit();
+  startEmit();
+
+  if (updated) g_config_updated = false;    // 配置已应用到发射器
 }
 
 void setup() {
@@ -65,13 +107,20 @@ void setup() {
 
   // 1) 加载缓存（断网也能发射）
   bool hasCache = g_cloud.begin();
+  netConfigured = g_cloud.isConfigured();
 
-  // 2) 拉取云端配置（成功会断开 STA）
-  bool fresh = g_cloud.fetch();
+  // 2) 拉取云端配置（内含心跳上报）；成功会断开 STA
+  bool fresh = false;
+  if (netConfigured) {
+    DeviceStats st = makeStats();
+    fresh = g_cloud.fetch(&st);
+  } else {
+    Serial.println("[MAIN] secrets.h 未填真实凭据 → 纯本地发射模式（不会拉云端）");
+  }
   if (!fresh && !hasCache) {
     // 3) 兜底：内置演示配置，保证上电就能验证射频发射
     if (g_cloud.loadDemo()) Serial.println("[MAIN] 使用内置演示配置（DEMO）");
-    else Serial.println("[MAIN] no config available, waiting for next fetch cycle");
+    else Serial.println("[MAIN] no config available, waiting for next sync cycle");
   }
 
   // 4) 启动发射
@@ -86,16 +135,11 @@ void setup() {
 void loop() {
   unsigned long now = millis();
 
-  // 定时重新拉取配置：只有拿到新配置才重启发射器（避免无谓地重init射频）
-  if (now - lastFetch >= FETCH_INTERVAL_MS) {
+  // 定时同步：拉配置 + 上报心跳 + 重建发射器（fetch 会切走射频，必须重建）
+  if (now - lastFetch >= SYNC_INTERVAL_MS) {
     lastFetch = now;
-    if (g_cloud.fetch() && g_config.valid()) {
-      Serial.println("[MAIN] config updated, restart emitters");
-      stopEmit();
-      startEmit();
-    } else if (!g_config.valid() && g_cloud.loadDemo()) {
-      startEmit();
-    }
+    Serial.println("[MAIN] sync cycle ...");
+    syncCycle();
   }
 
   // 自检心跳：每 5 秒报告累计发射量，便于无扫描器时也能确认射频在工作

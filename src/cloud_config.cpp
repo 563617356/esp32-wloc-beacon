@@ -12,6 +12,28 @@ CloudConfig g_cloud;
 
 static const char* CACHE_PATH = "/config.json";
 
+// ---- HTTP(S) 通用连接 ---------------------------------------------------------
+// 本地闭环（node web/dev-server.mjs）走 http://，Cloudflare Worker 走 https://，
+// 两者共用同一套拉取/心跳代码，便于不上云也能端到端验证。
+namespace {
+bool isHttpsUrl(const char* url) { return strncmp(url, "https://", 8) == 0; }
+
+struct HttpCtx {
+  WiFiClientSecure secure;
+  WiFiClient       plain;
+  HTTPClient       http;
+
+  bool begin(const char* url) {
+    if (isHttpsUrl(url)) {
+      secure.setInsecure();   // 研究环境：跳过证书固定；生产建议 setCACert()
+      return http.begin(secure, url);
+    }
+    return http.begin(plain, url);
+  }
+};
+}  // namespace
+
+
 bool CloudConfig::parseMac(const char* s, uint8_t out[6]) {
   if (!s) return false;
   uint8_t b = 0; int n = 0; bool hi = true;
@@ -149,51 +171,99 @@ bool CloudConfig::parseJson(const String& payload, BeaconConfig& out) {
   return true;
 }
 
-bool CloudConfig::fetch() {
+bool CloudConfig::isConfigured() const {
+  return strcmp(WIFI_SSID, "YOUR_WIFI_SSID") != 0 &&
+         strncmp(CONFIG_URL, "https://YOUR-WORKER", 18) != 0;
+}
+
+bool CloudConfig::fetch(const DeviceStats* stats) {
   // secrets.h 还是占位凭据时不联网（避免每次开机白等 15 秒）
-  if (strcmp(WIFI_SSID, "YOUR_WIFI_SSID") == 0 ||
-      strncmp(CONFIG_URL, "https://YOUR-WORKER", 18) == 0) {
+  if (!isConfigured()) {
     Serial.println("[CFG] secrets.h 为占位凭据，跳过云端拉取");
     return false;
   }
   if (!connectWiFi()) return false;
   syncTime();  // 失败也继续尝试（部分服务器不严格校时）
 
-  WiFiClientSecure client;
-  client.setInsecure();   // 研究环境：跳过证书固定；生产建议 setCACert()
-
-  HTTPClient http;
-  http.begin(client, CONFIG_URL);
-  http.addHeader("Content-Type", "application/json");
-  http.addHeader("X-Device-Token", DEVICE_TOKEN);
-  http.setTimeout(12000);
-
-  int code = http.GET();
   bool ok = false;
-  if (code == 200) {
-    String payload = http.getString();
-    BeaconConfig fresh;
-    if (parseJson(payload, fresh)) {
-      g_config = fresh;
-      // 写缓存（保存原始 JSON）
-      File f = LittleFS.open(CACHE_PATH, "w");
-      if (f) { f.print(payload); f.close(); }
-      ok = true;
-      g_config_updated = true;
-      Serial.printf("[CFG] fetched v%lu: wifi=%d ble=%d target=(%.5f,%.5f)\n",
-                    (unsigned long)g_config.version, g_config.wifi_count, g_config.ble_count,
-                    g_config.target_lat, g_config.target_lon);
-    }
+  HttpCtx ctx;
+  if (!ctx.begin(CONFIG_URL)) {
+    Serial.printf("[CFG] http.begin failed: %s\n", CONFIG_URL);
   } else {
-    Serial.printf("[CFG] HTTP %d\n", code);
+    ctx.http.addHeader("Content-Type", "application/json");
+    ctx.http.addHeader("X-Device-Token", DEVICE_TOKEN);
+    ctx.http.setTimeout(12000);
+
+    int code = ctx.http.GET();
+    if (code == 200) {
+      String payload = ctx.http.getString();
+      BeaconConfig fresh;
+      if (parseJson(payload, fresh)) {
+        g_config = fresh;
+        // 写缓存（保存原始 JSON）
+        File f = LittleFS.open(CACHE_PATH, "w");
+        if (f) { f.print(payload); f.close(); }
+        ok = true;
+        g_config_updated = true;
+        Serial.printf("[CFG] fetched v%lu: wifi=%d ble=%d target=(%.5f,%.5f)\n",
+                      (unsigned long)g_config.version, g_config.wifi_count, g_config.ble_count,
+                      g_config.target_lat, g_config.target_lon);
+      }
+    } else {
+      Serial.printf("[CFG] HTTP %d\n", code);
+    }
+    ctx.http.end();
   }
-  http.end();
+
+  // 心跳复用本次已建立的 WiFi 连接，不再额外拨一次（省时、少打断发射）
+  if (stats) postHeartbeat(*stats);
 
   // 断开 STA，为纯 AP 信标发射让路（避免 AP+STA 同信道约束）
   WiFi.disconnect(true);
   WiFi.mode(WIFI_OFF);
   delay(100);
 
+  return ok;
+}
+
+bool CloudConfig::postHeartbeat(const DeviceStats& st) {
+  if (strncmp(HEARTBEAT_URL, "http", 4) != 0) return false;
+
+  JsonDocument doc;
+  doc["id"]           = DEVICE_ID;
+  doc["ts"]           = (uint32_t)(millis() / 1000);
+  doc["version"]      = st.version;
+  doc["mode"]         = st.mode;
+  doc["wifi_frames"]  = st.wifi_frames;
+  doc["rounds"]       = st.rounds;
+  doc["err"]          = st.err;
+  doc["heap"]         = st.heap;
+  doc["target_lat"]   = st.target_lat;
+  doc["target_lon"]   = st.target_lon;
+
+  String body;
+  serializeJson(doc, body);
+
+  HttpCtx ctx;
+  if (!ctx.begin(HEARTBEAT_URL)) {
+    Serial.printf("[CFG] heartbeat begin failed: %s\n", HEARTBEAT_URL);
+    return false;
+  }
+  ctx.http.addHeader("Content-Type", "application/json");
+  ctx.http.addHeader("X-Device-Token", DEVICE_TOKEN);
+  ctx.http.setTimeout(8000);
+
+  int code = ctx.http.POST(body);
+  ctx.http.end();
+
+  bool ok = (code == 200 || code == 201 || code == 204);
+  if (ok) {
+    Serial.printf("[CFG] heartbeat ok: frames=%lu err=%lu mode=%s heap=%lu\n",
+                  (unsigned long)st.wifi_frames, (unsigned long)st.err, st.mode,
+                  (unsigned long)st.heap);
+  } else {
+    Serial.printf("[CFG] heartbeat HTTP %d\n", code);
+  }
   return ok;
 }
 

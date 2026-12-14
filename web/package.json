@@ -1,0 +1,15 @@
+{
+  "name": "wloc-beacon-control-plane",
+  "private": true,
+  "type": "module",
+  "version": "1.0.0",
+  "description": "ESP32 × WLOC unified control plane (Cloudflare Worker + local dev server)",
+  "scripts": {
+    "dev": "node dev-server.mjs",
+    "test": "node ../tools/test_worker.mjs",
+    "deploy": "wrangler deploy wloc-beacon.worker.js"
+  },
+  "devDependencies": {
+    "wrangler": "^3.90.0"
+  }
+}

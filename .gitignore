@@ -10,3 +10,9 @@ compile_commands.json
 *.o
 serial*.log
 build*.log
+
+# 本地控制面
+web/node_modules/
+web/.kv.json
+web/*.log
+tools/_ref/

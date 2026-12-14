@@ -18,16 +18,18 @@
 | ② WiFi 信标矩阵发射 | 让目标位置的一批 BSSID 出现在扫描结果里 | `esp_wifi_80211_tx()` 原始管理帧注入 + 信道轮换 | AP+STA 共存时信道被强制一致；换信道要分阶段操作 |
 | ③ BLE 信标并发广播 | 补足 iBeacon / 邻近交互数据面 | 经典版：NimBLE 单广播集**时分轮播** + 随机静态地址<br>S3：`NimBLEExtAdvertising` **多实例并发** | 经典 ESP32 = BLE 4.2，仅 1 个 legacy 广播集、31 字节上限；S3 支持 BLE5 扩展广播，可同时开 1–4 个实例 |
 
-**WLOC 联动逻辑**：WLOC 负责"改写 `gs-loc.apple.com` 返回的坐标"（软件层）；ESP32 负责"制造与目标坐标一致的 WiFi/BLE 射频环境"（物理层）。两层一致时，iOS 的定位结果更稳定。
+**WLOC 联动逻辑（已按源码实测修正）**：WLOC 的脚本**不看 BSSID**（`wloc.js` 里 MAC 出现次数为 0），
+它只把 `gs-loc.apple.com/clls/wloc` 响应里的坐标原地改写；而且没有可改写条目时会直接放弃
+（`no patchable wloc payload found`）。所以正确的耦合是**控制面耦合**：
+一个目标坐标同时驱动"ESP32 发哪组射频"和"WLOC 把坐标改成什么"。
 
 ```
-选点(快捷指令) ──> WLOC worker ──> 目标坐标 + 附近 BSSID 集合
-                          │                    │
-                     WLOC 模块              云端配置接口
-                     (改写 wloc 响应)            │ HTTPS
-                          │                ESP32 三模块
-                    iOS locationd <── 扫描 ── WiFi/BLE 射频
+控制面板/API ── 目标坐标（唯一真值）
+      ├── GET /api/config        ──> ESP32：BSSID 组 / 信道 / 功率 / BLE 组
+      └── GET /api/wloc-settings ──> WLOC：longitude / latitude（或一键生效链接）
 ```
+
+详细机制、两种模式与闭环 runbook 见 [`docs/04-wloc-integration.md`](docs/04-wloc-integration.md)。
 
 ## 2. 目录结构
 
@@ -36,24 +38,28 @@ esp32-wloc-beacon/
 ├── platformio.ini              # PlatformIO 构建配置
 ├── include/
 │   ├── config.h                # 全局配置结构 / 引脚 / 常量
-│   ├── secrets.h.example       # WiFi / 云端点凭据模板
-│   ├── cloud_config.h          # 模块①
+│   ├── secrets.h.example       # WiFi / 控制面 / 设备标识模板
+│   ├── cloud_config.h          # 模块①（含心跳上报）
 │   ├── wifi_beacon.h           # 模块②
 │   └── ble_beacon.h            # 模块③
 ├── src/
-│   ├── main.cpp                # 状态机：拉取 → 发射 → 休眠/轮换
-│   ├── cloud_config.cpp
+│   ├── main.cpp                # 状态机：同步(拉配置+心跳) → 断开 → 发射
+│   ├── cloud_config.cpp        # http/https 双协议 + 缓存 + 心跳
 │   ├── wifi_beacon.cpp
 │   └── ble_beacon.cpp
 ├── web/
-│   └── beacon-config.worker.js # Cloudflare Worker：配置下发端点
+│   ├── wloc-beacon.worker.js   # 统一控制面（Cloudflare Worker / 本地共用）
+│   ├── dev-server.mjs          # 本地闭环服务（文件 KV，无需 CF 账号）
+│   └── package.json
 ├── tools/
-│   └── gen_config.py           # 由扫描 CSV 生成配置 JSON
+│   ├── gen_config.py           # 由扫描 CSV 生成配置 JSON
+│   ├── serial_capture.py       # 串口抓取（启动日志 + 心跳）
+│   └── test_worker.mjs         # 控制面自动化测试（62 项）
 └── docs/
     ├── 01-cloud-config.md
     ├── 02-wifi-beacon-matrix.md
     ├── 03-ble-beacon-broadcast.md
-    └── 04-wloc-integration.md
+    └── 04-wloc-integration.md  # 联动机制 + 闭环 runbook（含实测修正）
 ```
 
 ## 3. 快速开始
@@ -62,17 +68,25 @@ esp32-wloc-beacon/
 # 1) 安装 PlatformIO（已在本机 Python 环境安装）
 python -m pip install platformio
 
-# 2) 配置凭据
-cp include/secrets.h.example include/secrets.h
-#   编辑 WIFI_SSID / WIFI_PASSWORD / CONFIG_URL
+# 2) 起控制面（二选一）
+#    a. 本地闭环（不需要 Cloudflare 账号，明文 http，仅局域网）
+node web/dev-server.mjs --port 8787
+#    b. 云端：把 web/wloc-beacon.worker.js 部署到 Cloudflare Worker，绑定 KV 为 WLOC_KV
 
-# 3) 编译 + 烧录
+# 3) 配置凭据
+cp include/secrets.h.example include/secrets.h
+#   编辑 WIFI_SSID / WIFI_PASSWORD / CONFIG_URL / HEARTBEAT_URL / DEVICE_ID
+
+# 4) 编译 + 烧录
 pio run -e esp32dev -t upload --upload-port COM3      # 经典版（CH340）
 pio run -e esp32s3  -t upload --upload-port COM6      # ESP32-S3（本次实测为 CH343 桥接口）
 pio device monitor -p COM3 -b 115200
 
-# 4) 生成并上传配置到你的 Worker，设备会自动拉取
-python tools/gen_config.py --scan scan.csv --lat 22.544577 --lon 113.94114 -o config.json
+# 5) 面板里选坐标 → 下发到双端 → 设备 2 分钟内自动同步（拉配置 + 上报心跳）
+#    浏览器打开 http://localhost:8787/
+
+# 6) 控制面逻辑自测（62 项断言，无需硬件/网络）
+node tools/test_worker.mjs
 ```
 
 ### 3.1 两个构建环境的差异
