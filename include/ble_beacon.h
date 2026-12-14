@@ -39,6 +39,10 @@ public:
   // "ext-adv(N)" 或 "legacy-rotate"
   const char* modeName() const;
 
+  // 自检统计：累计轮播切换次数 / 当前生效的地址数
+  uint32_t rotations = 0;
+  uint8_t  activeInstances = 0;
+
 private:
   // 组 iBeacon manufacturer data（25 字节），返回长度
   static uint8_t buildMfgData(const BleBeacon& b, uint8_t* mfg);

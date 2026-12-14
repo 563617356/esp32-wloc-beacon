@@ -86,6 +86,7 @@ bool BleBeaconBroadcaster::begin(const BeaconConfig& cfg) {
     if (startInstance(i, cfg.ble[i])) ok++;
   }
   _started = ok > 0;
+  activeInstances = ok;
   _idx = 0;                                     // 当前组号（0 组已开播）
   Serial.printf("[BLE] %s ready: %u/%u instances active, beacons=%d\n",
                 modeName(), ok, n, cfg.ble_count);
@@ -110,6 +111,7 @@ void BleBeaconBroadcaster::rotateOnce(const BeaconConfig& cfg) {
 
   _idx = g;
   _lastRotate = millis();
+  rotations++;
 }
 
 void BleBeaconBroadcaster::stop() {
@@ -153,6 +155,7 @@ bool BleBeaconBroadcaster::begin(const BeaconConfig& cfg) {
     setBeaconPayload(cfg.ble[0]);
     _adv->start();
     _started = true;
+    activeInstances = 1;
   }
   Serial.printf("[BLE] %s ready, beacons=%d（时分轮播，需逐个切换）\n",
                 modeName(), cfg.ble_count);
@@ -173,6 +176,7 @@ void BleBeaconBroadcaster::rotateOnce(const BeaconConfig& cfg) {
   _adv->start();
   _lastRotate = millis();
   _idx++;
+  rotations++;
 }
 
 void BleBeaconBroadcaster::stop() {

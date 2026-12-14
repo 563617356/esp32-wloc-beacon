@@ -150,6 +150,12 @@ bool CloudConfig::parseJson(const String& payload, BeaconConfig& out) {
 }
 
 bool CloudConfig::fetch() {
+  // secrets.h 还是占位凭据时不联网（避免每次开机白等 15 秒）
+  if (strcmp(WIFI_SSID, "YOUR_WIFI_SSID") == 0 ||
+      strncmp(CONFIG_URL, "https://YOUR-WORKER", 18) == 0) {
+    Serial.println("[CFG] secrets.h 为占位凭据，跳过云端拉取");
+    return false;
+  }
   if (!connectWiFi()) return false;
   syncTime();  // 失败也继续尝试（部分服务器不严格校时）
 
@@ -192,3 +198,63 @@ bool CloudConfig::fetch() {
 }
 
 void CloudConfig::applyTo(BeaconConfig& out) const { out = g_config; }
+
+// 内置演示配置：无云 / 无缓存时上电即发射，用于真机自检（射频是否真的发出去）
+bool CloudConfig::loadDemo() {
+  BeaconConfig c;
+  c.version    = 1;
+  c.updated_at = 1765000000ULL;
+  c.target_lat = 22.544577f;      // 演示坐标（深圳）
+  c.target_lon = 113.941140f;
+  c.accuracy_m = 25;
+
+  struct { const char* bssid; const char* ssid; uint8_t ch; int8_t rssi; bool wpa2; } aps[] = {
+    { "A4:2B:B0:11:22:01", "CMCC-DEMO-1",  1, -48, true  },
+    { "A4:2B:B0:11:22:02", "ChinaNet-DEMO2", 6, -55, true },
+    { "A4:2B:B0:11:22:03", "TP-LINK_DEMO_5G", 11, -63, false },
+  };
+  c.wifi_count = 0;
+  for (auto& a : aps) {
+    if (c.wifi_count >= MAX_WIFI_APS) break;
+    if (!parseMac(a.bssid, c.wifi[c.wifi_count].bssid)) continue;
+    WifiAp& ap = c.wifi[c.wifi_count];
+    strlcpy(ap.ssid, a.ssid, sizeof(ap.ssid));
+    ap.channel = a.ch;
+    ap.rssi    = a.rssi;
+    ap.wpa2    = a.wpa2;
+    c.wifi_count++;
+  }
+
+  struct { const char* mac; const char* uuid; uint16_t major; uint16_t minor; int8_t pwr; } bles[] = {
+    { "C2:11:22:33:44:01", "E2C56DB5-DFFB-48D2-B060-D0F5A71096E0", 100, 1, -59 },
+    { "C2:11:22:33:44:02", "E2C56DB5-DFFB-48D2-B060-D0F5A71096E0", 100, 2, -59 },
+    { "C2:11:22:33:44:03", "E2C56DB5-DFFB-48D2-B060-D0F5A71096E0", 100, 3, -59 },
+    { "C2:11:22:33:44:04", "E2C56DB5-DFFB-48D2-B060-D0F5A71096E0", 100, 4, -59 },
+  };
+  c.ble_count = 0;
+  for (auto& b : bles) {
+    if (c.ble_count >= MAX_BLE_BEACONS) break;
+    if (!parseMac(b.mac, c.ble[c.ble_count].mac)) continue;
+    BleBeacon& bb = c.ble[c.ble_count];
+    strlcpy(bb.uuid, b.uuid, sizeof(bb.uuid));
+    bb.major = b.major;
+    bb.minor = b.minor;
+    bb.power = b.pwr;
+    c.ble_count++;
+  }
+
+  c.tx.wifi_power_dbm = 12;
+  c.tx.ble_power_dbm  = 0;
+  c.tx.slot_ms        = 300;      // BLE 每个信标驻留时长（legacy 轮播需够长，iOS 才抓得到）
+  c.tx.frames_per_ap  = 10;
+  c.schedule.wifi_on  = true;
+  c.schedule.ble_on   = true;
+  c.schedule.duty_pct = 100;
+
+  if (!c.valid()) return false;
+  g_config = c;
+  Serial.printf("[CFG] DEMO config: wifi=%d(ch1/6/11) ble=%d target=(%.5f,%.5f)\n",
+                g_config.wifi_count, g_config.ble_count,
+                g_config.target_lat, g_config.target_lon);
+  return true;
+}

@@ -5,6 +5,7 @@
  * 合法使用声明：仅用于自有设备的定位原理验证 / 开发调试。
  */
 #include <Arduino.h>
+#include <WiFi.h>
 #include "config.h"
 #include "cloud_config.h"
 #include "wifi_beacon.h"
@@ -13,7 +14,17 @@
 
 static unsigned long lastFetch = 0;
 static unsigned long lastRound = 0;
+static unsigned long lastStat  = 0;
 static bool emitStarted = false;
+
+// BLE 轮播独立任务：WiFi 信标发射是阻塞式（整秒铺开），若放在主循环里驱动，
+// BLE 只能跟着每秒轮换一次，iBeacon 可见率极低。这里用独立任务按 slot_ms 精确轮换。
+static void bleRotateTask(void*) {
+  for (;;) {
+    if (emitStarted) g_ble.rotateOnce(g_config);
+    vTaskDelay(pdMS_TO_TICKS(20));
+  }
+}
 
 void startEmit() {
   if (g_config.schedule.wifi_on && g_config.wifi_count > 0) g_wifi.begin(g_config);
@@ -35,34 +46,66 @@ void setup() {
   delay(200);
   Serial.println("\n=== ESP32-WLOC Beacon Research Platform ===");
 
+#if DIAG_MODE
+  // 射频自检 1：STA 扫描，证明接收链路正常（能看到周边真实 AP 才算射频就绪）
+  WiFi.mode(WIFI_STA);
+  WiFi.disconnect();
+  delay(200);
+  int n = WiFi.scanNetworks();
+  Serial.printf("[DIAG] RX scan: %d networks\n", n);
+  for (int i = 0; i < n && i < 8; i++) {
+    Serial.printf("  %-22s %4d dBm  ch%-2u  %s\n",
+                  WiFi.SSID(i).c_str(), WiFi.RSSI(i), WiFi.channel(i),
+                  WiFi.BSSIDstr(i).c_str());
+  }
+  WiFi.scanDelete();
+  WiFi.mode(WIFI_OFF);
+  delay(100);
+#endif
+
   // 1) 加载缓存（断网也能发射）
   bool hasCache = g_cloud.begin();
 
   // 2) 拉取云端配置（成功会断开 STA）
   bool fresh = g_cloud.fetch();
   if (!fresh && !hasCache) {
-    Serial.println("[MAIN] no config available, waiting for next fetch cycle");
+    // 3) 兜底：内置演示配置，保证上电就能验证射频发射
+    if (g_cloud.loadDemo()) Serial.println("[MAIN] 使用内置演示配置（DEMO）");
+    else Serial.println("[MAIN] no config available, waiting for next fetch cycle");
   }
 
-  // 3) 启动发射
+  // 4) 启动发射
   if (g_config.valid()) startEmit();
   lastFetch = millis();
+  lastStat  = millis();
+
+  // 5) BLE 轮播交给独立任务（core 0），不受 WiFi 阻塞影响
+  xTaskCreatePinnedToCore(bleRotateTask, "bleRot", 4096, nullptr, 1, nullptr, 0);
 }
 
 void loop() {
   unsigned long now = millis();
 
-  // 定时重新拉取配置：短暂停止发射 → STA 拉取 → 重新发射
+  // 定时重新拉取配置：只有拿到新配置才重启发射器（避免无谓地重init射频）
   if (now - lastFetch >= FETCH_INTERVAL_MS) {
-    Serial.println("[MAIN] refresh config...");
-    stopEmit();
+    lastFetch = now;
     if (g_cloud.fetch() && g_config.valid()) {
-      // 配置更新后重启发射器以应用新参数
+      Serial.println("[MAIN] config updated, restart emitters");
+      stopEmit();
       startEmit();
-    } else {
-      startEmit(); // 用缓存继续发射
+    } else if (!g_config.valid() && g_cloud.loadDemo()) {
+      startEmit();
     }
-    lastFetch = millis();
+  }
+
+  // 自检心跳：每 5 秒报告累计发射量，便于无扫描器时也能确认射频在工作
+  if (now - lastStat >= 5000) {
+    lastStat = now;
+    Serial.printf("[STAT] wifi frames=%lu rounds=%lu err=%lu | ble %s rot=%lu inst=%u | heap=%u\n",
+                  (unsigned long)g_wifi.txFrames, (unsigned long)g_wifi.txRounds,
+                  (unsigned long)g_wifi.txErrors,
+                  g_ble.modeName(), (unsigned long)g_ble.rotations,
+                  g_ble.activeInstances, (unsigned)ESP.getFreeHeap());
   }
 
   // 发射循环：WiFi 每 1s 一轮 + BLE 每个 slot 轮播
@@ -79,7 +122,7 @@ void loop() {
         g_wifi.transmitRound(g_config);
         lastRound = now;
       }
-      g_ble.rotateOnce(g_config);
+      // BLE 轮播已由 bleRotateTask 驱动，这里不再调用
     } else if (!g_config.schedule.ble_on) {
       g_ble.stop();
     }

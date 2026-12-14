@@ -132,3 +132,38 @@ CONFIG_BT_NIMBLE_50_FEATURE_SUPPORT=y
 | **B. 纯 ESP-IDF** | `framework = espidf`，`idf.py menuconfig` → Component config ▸ Bluetooth ▸ NimBLE ▸ Enable extended advertising | 要重写 WiFi/HTTP/Serial 为 IDF API，工程量最大 |
 
 `platformio.ini` 中已预留被注释的 `[env:esp32s3-idf]` 与 `sdkconfig.defaults.s3`，需要真并发时按注释启用即可。
+
+---
+
+## 真机实测修正：BLE 轮播不能被 WiFi 发射阻塞
+
+S3 实测发现 BLE 轮播从设计的 ~8 次/秒掉到 **1 次/秒**，4 个 iBeacon 每个 4 秒才轮到一次，扫描端几乎抓不到。
+
+原因不在 NimBLE，而在**驱动位置**：`transmitRound()` 是阻塞式的（为了把 WiFi 帧在整秒内均匀铺开，内部有一串 `delay()`），
+主循环 `loop()` 因此每约 1 秒才转一圈，顺带调用的 `g_ble.rotateOnce()` 自然只有 1 次/秒。
+
+修复：把 BLE 轮播挪到独立 FreeRTOS 任务。
+
+```cpp
+static void bleRotateTask(void*) {
+  for (;;) {
+    if (emitStarted) g_ble.rotateOnce(g_config);   // 内部按 slot_ms 自限速
+    vTaskDelay(pdMS_TO_TICKS(20));
+  }
+}
+// setup() 末尾：
+xTaskCreatePinnedToCore(bleRotateTask, "bleRot", 4096, nullptr, 1, nullptr, 0);
+```
+
+同时把演示配置的 `slot_ms` 从 120 ms 提到 **300 ms**：legacy 轮播每次"停播→换地址→开播"有 10–20 ms 开销，
+120 ms 驻留只够发 1 个 adv 包，300 ms 能发 3 个，iOS/Android 扫描窗口才抓得稳。
+
+实测：`rot = 19/5s ≈ 3.2–3.4 次/秒`（4 个信标 / 300 ms 正好对上），堆稳定 157 KB 无泄漏。
+
+| 指标 | 修正前 | 修正后 |
+|------|--------|--------|
+| 轮播频率 | 1 次/秒 | 3.2–3.4 次/秒 |
+| 每 iBeacon 重现周期 | 4 s | 1.2 s |
+| 每 slot adv 包数（100 ms 间隔） | ~1 | ~3 |
+
+> 注意：`slot_ms` 现在的语义是**BLE 每个信标的驻留时长**；WiFi 侧已改为按 `frames_per_ap` 在整秒内均匀铺开，不再用它。

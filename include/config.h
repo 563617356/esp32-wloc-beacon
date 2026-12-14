@@ -2,6 +2,13 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 
+// ---------- 诊断开关 ----------
+// 1 = 真机空口诊断：开一个真实 softAP "REALAP-TEST"（信道 6，正常信标）+ 伪造注入也钉在信道 6。
+//     扫描端若能同时看到 REALAP-TEST 与 DEMO 网络 → 注入链路通；
+//     只看到 REALAP-TEST → 注入帧没出去。
+// 0 = 正常发射（按配置逐信道轮换）
+#define DIAG_MODE 0
+
 // ---------- 容量上限（静态分配，避免堆碎片） ----------
 #define MAX_WIFI_APS   24
 #define MAX_BLE_BEACONS 16
@@ -28,7 +35,7 @@ struct TxConfig {
   int8_t   wifi_power_dbm = 12;   // 发射功率
   int8_t   ble_power_dbm  = 0;
   uint16_t slot_ms        = 120;  // BLE 轮播 / WiFi 每 BSSID 驻留
-  uint16_t frames_per_ap  = 6;    // 每个 BSSID 每轮发送帧数
+  uint16_t frames_per_ap  = 6;    // 每个 BSSID 每秒发几个 beacon（在整秒内均匀铺开，别挤成一阵）
 };
 
 struct ScheduleConfig {

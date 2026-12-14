@@ -12,12 +12,18 @@ public:
 
   void stop();
 
+  // 累计注入的 beacon 帧数（自检用）
+  uint32_t txFrames  = 0;
+  uint32_t txRounds  = 0;
+  uint32_t txErrors  = 0;
+
 private:
   // 构造 802.11 beacon 管理帧到 buf，返回长度
   size_t buildBeaconFrame(const WifiAp& ap, uint8_t* buf, size_t cap, uint16_t seq);
 
   uint16_t _seq = 0;
   bool     _started = false;
+  uint8_t  _forceCh = 0;   // 诊断模式：把注入帧钉在固定信道（0 = 不强制）
 };
 
 extern WifiBeaconMatrix g_wifi;

@@ -68,7 +68,7 @@ cp include/secrets.h.example include/secrets.h
 
 # 3) 编译 + 烧录
 pio run -e esp32dev -t upload --upload-port COM3      # 经典版（CH340）
-pio run -e esp32s3  -t upload --upload-port COM5      # ESP32-S3（原生 USB / UART 按实际调整）
+pio run -e esp32s3  -t upload --upload-port COM6      # ESP32-S3（本次实测为 CH343 桥接口）
 pio device monitor -p COM3 -b 115200
 
 # 4) 生成并上传配置到你的 Worker，设备会自动拉取
@@ -100,17 +100,54 @@ python -m platformio run -e esp32s3-idf -t upload --upload-port COM5
 
 ## 4. 实测环境探测结果
 
-本机检测到三个串口：
-
-| 端口 | 设备 | 判断 |
+| 端口 | 设备 | 说明 |
 |------|------|------|
-| COM3 | USB-SERIAL CH340 (VID 1A86) | **最可能是 ESP32 经典版** |
-| COM4 | USB-SERIAL CH340 (VID 1A86) | 备用/另一块板 |
-| COM5 | USB 串行设备 (VID 303A = Espressif) | **ESP32-S3 原生 USB**（接 S3 的 USB-OTG 口时出现） |
+| COM6 | USB-Enhanced-SERIAL CH343 (VID 1A86 / PID 55D3) | **本次实测的 ESP32-S3 开发板** |
+| COM3 | USB-SERIAL CH340 (VID 1A86) | ESP32 经典版 |
 
-经典版 ESP32 走 CH340，因此优先试 **COM3**。烧录时若提示 `Failed to connect`，按住板上 `BOOT/EN` 键再试。
+S3 实物识别（`esptool flash_id`）：
 
-## 5. 研究结论要点
+```
+Chip type:   ESP32-S3 (QFN56) (revision v0.2)
+Features:    Wi-Fi, BT 5 (LE), Dual Core + LP Core, 240MHz, Embedded PSRAM 8MB (AP_3v3)
+MAC:         f8:5b:1b:99:cd:f0        Flash: 16MB (quad)
+```
+
+即 **ESP32-S3 N16R8**（16MB Flash + 8MB PSRAM）。注意 `[env:esp32s3]` 目前按 8MB/无 PSRAM 配置，开机 ROM 会打印一行
+`E quad_psram: PSRAM chip is not connected, or wrong PSRAM line mode`——这是预编译库按 quad PSRAM 探测、而板上是 octal PSRAM 导致的，
+**不影响 WiFi/BLE**（本工程不使用 PSRAM）。要消除该提示需把 `board_build.arduino.memory_type` 改为 `qio_opi` 并 `-DBOARD_HAS_PSRAM=1`，
+代价是一次全量重编（框架库换个变体重编约 13 分钟）。
+
+## 5. 真机实测结果（ESP32-S3，2026-12-14）
+
+| 项目 | 结果 |
+|------|------|
+| 编译 | `SUCCESS`，RAM 16.4%（53,588 B）/ Flash 54.8%（1,078,050 B），增量约 2 分钟 |
+| 烧录 | COM6 / CH343，`Hash of data verified`，45 秒 |
+| WiFi 驱动层 | `esp_wifi_80211_tx` 连续 5 分钟 0 错误，稳定 30 帧/秒（3 个 BSSID × 10 帧/秒） |
+| WiFi 空口 | **手机可稳定看到 3 个伪造 BSSID 的 SSID**（CMCC-DEMO-1 / ChinaNet-DEMO2 / TP-LINK_DEMO_5G） |
+| 射频自检 | STA 扫描到 34 个真实网络（JDCwifi_5280 -34 dBm ch6），接收链路正常 |
+| BLE | `legacy-rotate`，4 个 iBeacon 轮播 3.2–3.4 次/秒，堆稳定 157 KB 无泄漏 |
+| 系统稳定性 | 连续运行无重启，`heap` 恒定 |
+
+### 实测暴露并已修复的两个真问题
+
+1. **每个 BSSID 的帧挤在一瞬间发完 → 扫描端漏掉**
+  原实现每个 AP 每秒打 6 帧、12 ms 内发完，随后 120 ms 空档。手机每个信道驻留只有 30–100 ms，容易整段错过，
+   实测只能看到 3 个里的 1–2 个。
+   修复：按信道分组后，把每个 BSSID 的帧**在整秒内均匀铺开**（`passes = frames_per_ap`，`passDelay = 1000/nCh/passes`），
+   实测 3 个全部稳定可见。
+
+2. **BLE 轮播被 WiFi 发射阻塞，掉到 1 次/秒**
+  每秒的 WiFi 发射是阻塞式的（整秒铺开），主循环里顺带驱动的 BLE 只能一秒轮换一次，iBeacon 可见率极低。
+   修复：BLE 轮播移到独立 FreeRTOS 任务（`bleRotateTask`，core 0，20 ms 周期），并按 `slot_ms`（演示 300 ms）精确轮换。
+
+### 另有一处环境坑（记录在案）
+
+Windows 的 `netsh wlan show networks` 在已连接状态下**高度依赖缓存**：板子明明发射正常，扫描列表里连着几轮都看不到
+`REALAP-TEST`（真实 open AP），用手机一眼就能看到。判断空口是否真的发出去，**不要只信 Windows 扫描**。
+
+## 6. 研究结论要点
 
 1. **云端拉取**：不要让设备长期维持 STA 连接去发信标 —— AP+STA 同信道约束会破坏信道矩阵。采用"拉取阶段 → 断开 → 纯 AP 发射阶段"的时间片设计。
 2. **WiFi 矩阵**：关键不是 SSID，而是 **BSSID（AP 的 MAC）**。Apple WPS 最多返回约 400 个邻近 BSSID，设备端取约 8 个做定位解算。单块 ESP32 建议 ≥12–16 个 BSSID 轮播，多块设备分置效果显著更好。

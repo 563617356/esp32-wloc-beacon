@@ -60,3 +60,38 @@ DS Parameter   IE3  [0x03][0x01][channel]
 - 建议目标 BSSID 数 ≥12，最好 16–40；分多设备轮换。
 - iOS 26+ 强化 `locationd` 缓存，射频改动后可能不立即生效，需重启设备。
 - 合规提醒：发射功率遵守当地 2.4GHz ISM 频段规定；不要干扰真实网络。
+
+---
+
+## 真机实测修正：帧必须在整秒内均匀铺开（关键）
+
+原实现（每 AP 连打 `frames_per_ap` 帧 + `slot_ms` 驻留）在 S3 实测只有 **1–2 / 3** 个伪造 BSSID 能被手机扫到。
+
+原因：6 帧在 **12 ms** 内发完，随后是 120 ms 空档；而扫描端（iOS / Android / Windows）在每个信道的驻留通常只有
+**30–100 ms**，一旦窗口落在空档里就整段错过。BSSID 本身没问题、`esp_wifi_80211_tx` 也没报错，纯粹是**时间分布**问题。
+
+修复后的 `transmitRound()` 结构：
+
+```cpp
+// 1) 先把本轮涉及的 BSSID 按信道分组（避免每帧都切信道）
+// 2) 每个信道分到 1000/nCh 毫秒的预算
+// 3) passes = frames_per_ap，passDelay = 预算 / passes
+for (章 in chans) {
+  esp_wifi_set_channel(章, WIFI_SECOND_CHAN_NONE);
+  for (p = 0; p < passes; p++) {
+    for (ap in 同信道的 AP) esp_wifi_80211_tx(WIFI_IF_AP, frame, len, false);
+    delay(passDelay);          // ← 均匀铺开，而不是发完再一起等
+  }
+}
+```
+
+实测参数：3 个 BSSID / 同一信道、`frames_per_ap = 10` → 每个 BSSID 每 100 ms 一帧、整秒均匀，
+手机端 **3 个伪造 BSSID 全部稳定可见**；驱动层稳定 30 帧/秒、0 错误。
+
+| 指标 | 修正前 | 修正后 |
+|------|--------|--------|
+| 每 BSSID 帧分布 | 12 ms 内打完 6 帧 + 120 ms 空档 | 每 100 ms 1 帧，整秒均匀 |
+| 扫描端可见（3 个中） | 1–2 个，且时隐时现 | 3 个全部稳定 |
+| 驱动报错 | 0 | 0 |
+
+> 结论：伪造 BSSID 的**可见性由时间分布决定，不由帧数量决定**。加密到 20 帧/秒但挤在一起，效果反而不如均匀的 10 帧/秒。

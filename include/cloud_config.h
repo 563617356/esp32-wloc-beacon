@@ -10,6 +10,9 @@ public:
   // 失败时保留缓存并返回 false。拉取完成后会断开 STA（为纯 AP 发射让路）。
   bool fetch();
 
+  // 切到内置演示配置（无云端 / 无缓存时使用，保证上电即发射，便于真机自检）
+  bool loadDemo();
+
   // 当前配置（全局 g_config）
   void applyTo(BeaconConfig& out) const;
 
